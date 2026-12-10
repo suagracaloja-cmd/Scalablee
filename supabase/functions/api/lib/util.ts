@@ -19,6 +19,21 @@ export function addDays(d: Date, n: number) {
 }
 
 export const norm = (t: string) => t.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+/**
+ * Mensagens de paciente que sempre passam pela equipe, independentemente do que a IA decidir.
+ * Devolve o motivo, ou null quando a IA pode avaliar sozinha. Só aumenta o controle humano, nunca reduz.
+ */
+export function motivoAprovacaoObrigatoria(texto: string): string | null {
+  const t = norm(texto);
+  if (/\b(marcar|marcacao|marque|marquei|remarc\w*|desmarc\w*|agendar|agende|agendamento|reagend\w*|cancel\w*|encaix\w*)\b/.test(t)
+    || /\b(tem|quero|queria|preciso de|consigo) (um |uma )?(horario|vaga)\b/.test(t))
+    return "Pedido de marcação, remarcação ou cancelamento";
+  if (/\b(desconto|reembolso|estorno|reclam\w*|procon)\b/.test(t)) return "Desconto, reembolso ou reclamação";
+  if (/\b(dor|dores|doendo|febre|sangr\w*|urgente|urgencia|emergencia|remedio|alergia|meu exame|resultado do exame)\b/.test(t))
+    return "Assunto de saúde: a equipe responde";
+  return null;
+}
+
 export const sum = (a: { amount: number | string }[]) => a.reduce((x, y) => x + Number(y.amount), 0);
 export const fmtDate = (iso: string) => iso.slice(0, 10).split("-").reverse().join("/");
 export const pct = (a: number, b: number) => (b ? Math.round(((a - b) / b) * 1000) / 10 : null);

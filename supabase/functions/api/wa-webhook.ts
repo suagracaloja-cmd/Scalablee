@@ -3,6 +3,7 @@
 import { admin, brl, json } from "./lib/common.ts";
 import { hasAI, modelCreate } from "./lib/ai.ts";
 import { agentWhatsAppReply, AGENT_NAME } from "./lib/agent.ts";
+import { motivoAprovacaoObrigatoria } from "./lib/util.ts";
 import { checkSignature, getConfigsByPhone, sendAndLog, type WaConfig, type WebhookPayload } from "./lib/whatsapp.ts";
 import { accessAllowed, billingConfig, ensureBilling } from "./lib/billing.ts";
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2.118.0";
@@ -129,7 +130,9 @@ async function responder(db: SupabaseClient, cfg: WaConfig, conv: { id: string; 
   const decision = await decideReply(db, companyId, co, conv.id, text);
   if (!decision) return null;
 
-  if (decision.needs_approval || !co.agent_auto_reply) {
+  // Trava em código: marcar, cancelar, desconto e saúde não saem sem a equipe, mesmo que a IA diga que pode
+  const obrigatoria = motivoAprovacaoObrigatoria(text);
+  if (decision.needs_approval || obrigatoria || !co.agent_auto_reply) {
     const { data: draft } = await db
       .from("messages")
       .insert({ company_id: companyId, conversation_id: conv.id, direction: "out", author: "agent", body: decision.reply, status: "pending_approval" })
@@ -143,7 +146,7 @@ async function responder(db: SupabaseClient, cfg: WaConfig, conv: { id: string; 
       customer_id: customerId,
       message_id: draft!.id,
       title: `Resposta para ${name}`,
-      reason: decision.reason || (co.agent_auto_reply ? "A Coraline AI pediu sua aprovação" : "Resposta automática desligada"),
+      reason: decision.reason || obrigatoria || (co.agent_auto_reply ? "A Coraline AI pediu sua aprovação" : "Resposta automática desligada"),
       draft: decision.reply,
       payload: { cliente: name, mensagem_do_cliente: text.slice(0, 500), resposta_sugerida: decision.reply },
     });
@@ -152,7 +155,7 @@ async function responder(db: SupabaseClient, cfg: WaConfig, conv: { id: string; 
       agent_kind: "support",
       priority: "high",
       title: `Aprovação necessária: ${name}`,
-      body: `Cliente: "${text.slice(0, 200)}"\nMotivo: ${decision.reason || "confirmação do dono"}`,
+      body: `Cliente: "${text.slice(0, 200)}"\nMotivo: ${decision.reason || obrigatoria || "confirmação do dono"}`,
     });
     return `Resposta para ${name}`;
   }
@@ -171,6 +174,7 @@ async function decideReply(db: SupabaseClient, companyId: string, co: Co, conver
   const { data: history } = await db
     .from("messages")
     .select("direction,body,status")
+    .eq("company_id", companyId)
     .eq("conversation_id", conversationId)
     .neq("status", "pending_approval")
     .neq("status", "rejected")
@@ -180,8 +184,10 @@ async function decideReply(db: SupabaseClient, companyId: string, co: Co, conver
     .reverse()
     .map((m) => `${m.direction === "in" ? "Cliente" : "Empresa"}: ${m.body}`)
     .join("\n");
-  const { data: sales } = await db.from("sales").select("description,amount").eq("company_id", companyId).order("sold_at", { ascending: false }).limit(40);
-  const catalog = [...new Map((sales ?? []).map((s) => [s.description.toLowerCase(), `${s.description}: ${brl(Number(s.amount))}`])).values()].slice(0, 15);
+  // Preços para o paciente vêm só da tabela de serviços cadastrada pela clínica (nunca do histórico de atendimentos,
+  // que tem texto livre e valores combinados caso a caso)
+  const { data: servicos } = await db.from("servicos").select("nome,preco").eq("company_id", companyId).eq("ativo", true).not("preco", "is", null).order("nome").limit(30);
+  const catalog = (servicos ?? []).map((s) => `${s.nome}: ${brl(Number(s.preco))}`);
   const site = co.site_analysis as { products?: string[] } | null;
   try {
     return await agentWhatsAppReply({ company: co, products: site?.products ?? [], catalog, transcript, lastMessage: text, create: modelCreate });
